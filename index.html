@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hollowbrook – a village run by AI agents</title>
+<style>
+:root{--bg:#18232b;--panel:#22323c;--line:#34495a;--text:#e9efe8;--mute:#98adb0;--gold:#e3b64c;--grass:#6d9a4b}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 "Trebuchet MS","Segoe UI",sans-serif}
+header{padding:16px 20px 4px;max-width:1180px;margin:0 auto}
+h1{margin:0;font:700 28px/1.2 Georgia,"Times New Roman",serif;letter-spacing:.3px}
+header p{margin:2px 0 0;color:var(--mute);max-width:70ch}
+main{max-width:1180px;margin:0 auto;padding:12px 20px 28px;display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:16px}
+@media(max-width:860px){main{grid-template-columns:1fr}}
+canvas{width:100%;height:auto;display:block;border:2px solid var(--line);border-radius:6px;background:var(--grass)}
+.art{margin:8px 2px 0;color:var(--mute);font-size:13px}
+aside{display:flex;flex-direction:column;gap:12px}
+.box{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:12px}
+.box h2{margin:0 0 8px;font:700 16px Georgia,serif}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;text-align:center}
+.stats b{display:block;font-size:20px;color:var(--gold)}
+.stats span{font-size:12px;color:var(--mute)}
+.ctl{display:flex;flex-wrap:wrap;gap:6px}
+button{font:inherit;background:#2e4553;color:var(--text);border:1px solid var(--line);border-radius:4px;padding:5px 10px;cursor:pointer}
+button:hover{background:#3a5668}
+button[aria-pressed=true]{background:var(--gold);color:#1d2a33;border-color:var(--gold)}
+button:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+ul{list-style:none;margin:0;padding:0}
+#vlist li{padding:5px 0;border-top:1px solid var(--line)}
+#vlist li:first-child{border-top:0}
+#vlist .why{display:block;color:var(--mute);font-size:13px}
+.bar{height:4px;background:#14202a;border-radius:2px;margin-top:3px;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--gold)}
+#log li{font-size:13px;color:var(--mute);padding:2px 0}
+#log li:first-child{color:var(--text)}
+</style>
+</head>
+<body>
+<header>
+  <h1>Hollowbrook</h1>
+  <p>Every villager decides for itself what to do next. Watch the reasons in the list. Their choices decide whether the village grows.</p>
+</header>
+<main>
+  <section>
+    <canvas id="map" width="800" height="520" aria-label="Village map"></canvas>
+    <p class="art" id="art"></p>
+  </section>
+  <aside>
+    <div class="box">
+      <div class="stats">
+        <div><b id="sWood">0</b><span>Wood</span></div>
+        <div><b id="sFood">0</b><span>Food</span></div>
+        <div><b id="sPop">0</b><span>Villagers</span></div>
+        <div><b id="sDay">1</b><span>Day</span></div>
+      </div>
+    </div>
+    <div class="box">
+      <div class="ctl">
+        <button id="bPause" aria-pressed="false">Pause</button>
+        <button data-sp="1" aria-pressed="true">1x</button>
+        <button data-sp="2" aria-pressed="false">2x</button>
+        <button data-sp="4" aria-pressed="false">4x</button>
+        <button id="bAdd">Invite a villager</button>
+      </div>
+    </div>
+    <div class="box"><h2>Villagers</h2><ul id="vlist"></ul></div>
+    <div class="box"><h2>Village news</h2><ul id="log"></ul></div>
+  </aside>
+</main>
+
+<script>
+/* ---------- Settings you can change ---------- */
+// Put your CraftPix PNGs in the assets folder and match these file names.
+const FILES = {
+  woodHouse:      'assets/wooden-house.png',
+  brickHouse:     'assets/brick-house.png',
+  woodWarehouse:  'assets/wooden-warehouse.png',
+  brickWarehouse: 'assets/brick-warehouse.png'
+};
+const COLS = 20, ROWS = 13, T = 40, MAXV = 12;
+const NAMES = ['Aldric','Brina','Cormac','Edda','Fenn','Gwen','Hale','Isolde','Joss','Kestrel','Maren','Odo'];
+
+/* ---------- Art loading (falls back to drawn shapes) ---------- */
+const cv = document.getElementById('map'), ctx = cv.getContext('2d');
+const imgs = {}; let loaded = 0;
+const artEl = document.getElementById('art');
+function updateArt(){
+  artEl.textContent = loaded === 4 ? 'Using your CraftPix building art.'
+    : loaded > 0 ? 'Loaded ' + loaded + ' of 4 building images. Missing ones use placeholders.'
+    : 'Using placeholder buildings. Add the four PNGs to the assets folder to see your art.';
+}
+for (const k in FILES){
+  const i = new Image();
+  i.onload = () => { loaded++; updateArt(); };
+  i.src = FILES[k]; imgs[k] = i;
+}
+updateArt();
+const hasImg = k => imgs[k].complete && imgs[k].naturalWidth > 0;
+
+/* ---------- World ---------- */
+const res = [...Array(ROWS)].map(() => Array(COLS).fill(null));
+const occ = [...Array(ROWS)].map(() => Array(COLS).fill(false));
+let seed = 7; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++){
+  const edge = Math.min(x, COLS - 1 - x), d = Math.hypot(x - COLS / 2, y - ROWS / 2);
+  if (d < 3) continue;
+  const r = rnd();
+  if (r < (edge < 5 ? .38 : .08)) res[y][x] = { kind: 'tree', amt: 6 };
+  else if (r > .93) res[y][x] = { kind: 'bush', amt: 4 };
+}
+const bld = [], vs = [], stock = { wood: 4, food: 6 }, news = [];
+let time = 0, speed = 1, paused = false, planT = 0;
+const cx = 10, cy = 6;
+function say(t){ news.unshift('Day ' + (Math.floor(time / 30) + 1) + ': ' + t); if (news.length > 40) news.pop(); }
+function addBld(type, x, y){ bld.push({ type, x, y }); occ[y][x] = true; }
+addBld('woodWarehouse', cx, cy); addBld('woodHouse', cx - 2, cy);
+function place(type){
+  let best = null, bs = 1e9;
+  for (let y = 1; y < ROWS - 1; y++) for (let x = 1; x < COLS - 1; x++){
+    if (occ[y][x] || res[y][x]) continue;
+    const d = Math.hypot(x - cx, y - cy);
+    if (d < 1.5 || d > 6) continue;
+    const s = d + Math.random() * 2.5;
+    if (s < bs){ bs = s; best = { x, y }; }
+  }
+  if (best) addBld(type, best.x, best.y);
+  return !!best;
+}
+
+/* ---------- Villager agents ---------- */
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+function nearest(v, list){ let b = null, bd = 1e9; for (const o of list){ const d = dist(v, o); if (d < bd){ bd = d; b = o; } } return b; }
+function nearestRes(v, kind){
+  let b = null, bd = 1e9;
+  for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++){
+    const r = res[y][x];
+    if (r && r.kind === kind && r.amt >= 1){ const d = Math.hypot(v.x - x, v.y - y); if (d < bd){ bd = d; b = { x, y }; } }
+  }
+  return b;
+}
+const houses = () => bld.filter(b => /House/.test(b.type));
+const wares = () => bld.filter(b => /Warehouse/.test(b.type));
+function addV(){
+  const w = wares()[0] || { x: cx, y: cy };
+  vs.push({ name: NAMES[vs.length % NAMES.length], x: w.x, y: w.y, energy: 90, hunger: 20, carry: null, task: null, why: 'Just arrived' });
+}
+for (let i = 0; i < 3; i++) addV();
+function go(v, t, type, why){ v.task = { type, x: t.x, y: t.y, t: 0 }; v.why = why; }
+
+// The decision step: each villager weighs its own needs and the village's needs.
+function decide(v){
+  const hs = houses(), ws = wares();
+  if (v.energy < 25 && hs.length){ go(v, nearest(v, hs), 'rest', 'Tired (' + Math.round(v.energy) + '% energy), going home to rest'); return; }
+  if (v.hunger > 65 && stock.food > 0 && ws.length){ go(v, nearest(v, ws), 'eat', 'Hungry, heading to the warehouse for food'); return; }
+  if (v.carry && ws.length){ go(v, nearest(v, ws), 'deposit', 'Carrying ' + v.carry.n + ' ' + v.carry.kind + ' to the warehouse'); return; }
+  const needFood = stock.food < vs.length * 4 + 2;
+  let kind = needFood ? 'bush' : 'tree', t = nearestRes(v, kind);
+  let why = needFood ? 'Food is running low, gathering berries' : 'Stores look fine, gathering wood for building';
+  if (!t){ kind = kind === 'bush' ? 'tree' : 'bush'; t = nearestRes(v, kind); why = 'Nothing left nearby, trying ' + (kind === 'tree' ? 'wood' : 'berries') + ' instead'; }
+  if (t){ go(v, t, 'gather', why); v.task.kind = kind; }
+  else { go(v, { x: v.x + rnd() * 2 - 1, y: v.y + rnd() * 2 - 1 }, 'idle', 'Waiting for the land to regrow'); }
+}
+function stepV(v, dt){
+  v.energy = Math.max(0, v.energy - 0.9 * dt); v.hunger = Math.min(100, v.hunger + 0.8 * dt);
+  if (!v.task){ decide(v); if (!v.task) return; }
+  const k = v.task, d = Math.hypot(k.x - v.x, k.y - v.y), sp = (v.hunger > 90 ? 1.2 : 2.2) * dt;
+  if (d > 0.08){ const m = Math.min(sp, d); v.x += (k.x - v.x) / d * m; v.y += (k.y - v.y) / d * m; return; }
+  k.t += dt;
+  if (k.type === 'rest'){ v.energy += 30 * dt; if (v.energy >= 90) v.task = null; }
+  else if (k.type === 'eat'){ if (k.t > .8){ if (stock.food > 0){ stock.food--; v.hunger = 0; } v.task = null; } }
+  else if (k.type === 'deposit'){ if (k.t > .5){ stock[v.carry.kind === 'berries' ? 'food' : 'wood'] += v.carry.n; v.carry = null; v.task = null; } }
+  else if (k.type === 'gather'){
+    if (k.t > 1.6){
+      const r = res[Math.round(k.y)][Math.round(k.x)];
+      if (r && r.amt >= 1){ const n = Math.min(3, Math.floor(r.amt)); r.amt -= n; v.carry = { kind: k.kind === 'bush' ? 'berries' : 'wood', n }; }
+      v.task = null;
+    }
+  } else if (k.t > 2) v.task = null;
+}
+
+// The village planner: spends stock on growth.
+function plan(){
+  const hs = houses(), ws = wares(), cap = hs.reduce((s, b) => s + (b.type === 'brickHouse' ? 3 : 2), 0);
+  if (vs.length < cap && vs.length < MAXV && stock.food >= 3){ addV(); stock.food -= 2; say(vs[vs.length - 1].name + ' moved into the village.'); return; }
+  if (cap <= vs.length && stock.wood >= 6 && place('woodHouse')){ stock.wood -= 6; say('A new wooden house was built.'); return; }
+  const wh = hs.find(b => b.type === 'woodHouse');
+  if (hs.length >= 2 && wh && stock.wood >= 10){ wh.type = 'brickHouse'; stock.wood -= 10; say('A wooden house was rebuilt in brick.'); return; }
+  if (ws.length < 2 && stock.wood >= 8 && place('woodWarehouse')){ stock.wood -= 8; say('A second warehouse was built.'); return; }
+  const ww = ws.find(b => b.type === 'woodWarehouse');
+  if (ws.length >= 2 && ww && stock.wood >= 14){ ww.type = 'brickWarehouse'; stock.wood -= 14; say('A warehouse was rebuilt in brick.'); }
+}
+
+/* ---------- Drawing ---------- */
+function drawTile(x, y){
+  ctx.fillStyle = (x + y) % 2 ? '#6d9a4b' : '#699646'; ctx.fillRect(x * T, y * T, T, T);
+  const r = res[y][x]; if (!r) return;
+  const px = x * T + T / 2, py = y * T + T / 2, f = Math.max(.35, Math.min(1, r.amt / (r.kind === 'tree' ? 6 : 4)));
+  if (r.kind === 'tree'){
+    ctx.fillStyle = '#5a3e26'; ctx.fillRect(px - 2, py + 6, 4, 10);
+    ctx.fillStyle = '#2f6a3a'; ctx.beginPath(); ctx.moveTo(px, py - 16 * f - 2); ctx.lineTo(px + 13 * f, py + 8); ctx.lineTo(px - 13 * f, py + 8); ctx.fill();
+  } else {
+    ctx.fillStyle = '#3d7a3f'; ctx.beginPath(); ctx.arc(px, py + 4, 11 * f, 0, 7); ctx.fill();
+    ctx.fillStyle = '#c4423c'; for (let i = 0; i < Math.ceil(r.amt); i++){ ctx.beginPath(); ctx.arc(px - 6 + (i * 5) % 14, py + 1 + (i * 7) % 8, 2.2, 0, 7); ctx.fill(); }
+  }
+}
+function drawBld(b){
+  const bx = b.x * T + T / 2, by = b.y * T + T;
+  if (hasImg(b.type)){
+    const i = imgs[b.type], w = T * 1.6, h = w * i.naturalHeight / i.naturalWidth;
+    ctx.drawImage(i, bx - w / 2, by - h, w, h); return;
+  }
+  const brick = /brick/i.test(b.type), ware = /Warehouse/.test(b.type);
+  const wall = brick ? '#8d9aa8' : '#b98a4e', roof = brick ? '#8a4a3a' : '#b4553a';
+  const w = ware ? 50 : 38, h = ware ? 26 : 26;
+  ctx.fillStyle = wall; ctx.fillRect(bx - w / 2, by - h, w, h);
+  ctx.fillStyle = roof; ctx.beginPath();
+  if (ware){ ctx.moveTo(bx - w / 2 - 3, by - h); ctx.lineTo(bx - w / 2 + 6, by - h - 14); ctx.lineTo(bx + w / 2 - 6, by - h - 14); ctx.lineTo(bx + w / 2 + 3, by - h); }
+  else { ctx.moveTo(bx - w / 2 - 4, by - h); ctx.lineTo(bx, by - h - 18); ctx.lineTo(bx + w / 2 + 4, by - h); }
+  ctx.fill();
+  ctx.fillStyle = '#3a2a1c'; ctx.fillRect(bx - 4, by - 12, 8, 12);
+}
+function draw(){
+  for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) drawTile(x, y);
+  const items = bld.map(b => ({ y: b.y + .5, f: () => drawBld(b) }));
+  vs.forEach((v, i) => items.push({ y: v.y + .9, f: () => {
+    const px = (v.x + .5) * T, py = (v.y + .5) * T;
+    ctx.fillStyle = 'rgba(0,0,0,.25)'; ctx.beginPath(); ctx.ellipse(px, py + 9, 7, 3, 0, 0, 7); ctx.fill();
+    ctx.fillStyle = ['#d94f4f','#4f7fd9','#d9a54f','#8f4fd9','#4fd9a0','#d94fa5'][i % 6];
+    ctx.beginPath(); ctx.arc(px, py, 7, 0, 7); ctx.fill();
+    ctx.fillStyle = '#f1d3b0'; ctx.beginPath(); ctx.arc(px, py - 7, 4.5, 0, 7); ctx.fill();
+    if (v.carry){ ctx.fillStyle = v.carry.kind === 'wood' ? '#7a5230' : '#c4423c'; ctx.fillRect(px + 6, py - 4, 6, 6); }
+    ctx.fillStyle = '#fff'; ctx.font = '11px sans-serif'; ctx.textAlign = 'center'; ctx.fillText(v.name, px, py - 16);
+  } }));
+  items.sort((a, b) => a.y - b.y).forEach(o => o.f());
+}
+
+/* ---------- Panel ---------- */
+const $ = id => document.getElementById(id);
+function panel(){
+  const cap = houses().reduce((s, b) => s + (b.type === 'brickHouse' ? 3 : 2), 0);
+  $('sWood').textContent = stock.wood; $('sFood').textContent = stock.food;
+  $('sPop').textContent = vs.length + '/' + cap; $('sDay').textContent = Math.floor(time / 30) + 1;
+  $('vlist').innerHTML = vs.map(v => '<li><b>' + v.name + '</b><span class="why">' + v.why + '</span><div class="bar" title="Energy"><i style="width:' + Math.round(v.energy) + '%"></i></div></li>').join('');
+  $('log').innerHTML = news.slice(0, 8).map(t => '<li>' + t + '</li>').join('') || '<li>The village is quiet.</li>';
+}
+
+/* ---------- Loop and controls ---------- */
+let last = performance.now(), pt = 0;
+function frame(now){
+  const dt = Math.min(.1, (now - last) / 1000) * speed; last = now;
+  if (!paused){
+    time += dt; planT += dt; vs.forEach(v => stepV(v, dt));
+    for (const row of res) for (const r of row) if (r){ const m = r.kind === 'tree' ? 6 : 4; r.amt = Math.min(m, r.amt + .06 * dt); }
+    if (planT > 2){ planT = 0; plan(); }
+  }
+  draw(); pt += now - (frame.p || now); frame.p = now;
+  if (pt > 250){ pt = 0; panel(); }
+  requestAnimationFrame(frame);
+}
+document.querySelectorAll('[data-sp]').forEach(b => b.onclick = () => {
+  speed = +b.dataset.sp; document.querySelectorAll('[data-sp]').forEach(o => o.setAttribute('aria-pressed', o === b));
+});
+$('bPause').onclick = e => { paused = !paused; e.target.textContent = paused ? 'Resume' : 'Pause'; e.target.setAttribute('aria-pressed', paused); };
+$('bAdd').onclick = () => { if (vs.length < MAXV){ addV(); say(vs[vs.length - 1].name + ' was invited to the village.'); } else say('The village is full.'); };
+say('Three villagers start with a house and a warehouse.');
+panel(); requestAnimationFrame(frame);
+</script>
+</body>
+</html>
